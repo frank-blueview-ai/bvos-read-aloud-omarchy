@@ -55,14 +55,29 @@ QList<SpokenSentence> spokenSentences(const QString &source) {
         QTextBoundaryFinder finder(QTextBoundaryFinder::Sentence, paragraph);
         qsizetype start = 0;
         for (qsizetype end = finder.toNextBoundary(); end >= 0; end = finder.toNextBoundary()) {
-            while (start < end && paragraph.at(start).isSpace())
-                ++start;
-            qsizetype tail = end;
-            while (tail > start && paragraph.at(tail - 1).isSpace())
-                --tail;
-            const QString sentence = paragraph.mid(start, tail - start).simplified();
-            if (sentence.contains(words))
-                sentences.append({sentence, positions.at(start), positions.at(tail - 1) + 1});
+            while (start < end) {
+                while (start < end && paragraph.at(start).isSpace())
+                    ++start;
+                if (start == end)
+                    break;
+                qsizetype stop = qMin(start + 160, end);
+                if (stop < end && !paragraph.at(stop).isSpace()) {
+                    qsizetype word = stop;
+                    while (word > start && !paragraph.at(word - 1).isSpace())
+                        --word;
+                    if (word > start)
+                        stop = word;
+                    else if (paragraph.at(stop).isLowSurrogate())
+                        --stop;
+                }
+                qsizetype tail = stop;
+                while (tail > start && paragraph.at(tail - 1).isSpace())
+                    --tail;
+                const QString chunk = paragraph.mid(start, tail - start).simplified();
+                if (chunk.contains(words))
+                    sentences.append({chunk, positions.at(start), positions.at(tail - 1) + 1});
+                start = stop;
+            }
             start = end;
         }
     }

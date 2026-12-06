@@ -17,6 +17,7 @@ class SpeechPlayback final : public QObject {
     Q_PROPERTY(double duration READ duration NOTIFY changed)
 
 public:
+    static constexpr qsizetype maxMonoBytes = 24000 * 2 * 30;
     explicit SpeechPlayback(QObject *parent = nullptr);
     bool active() const { return playing || suspended; }
     bool paused() const { return suspended; }
@@ -25,7 +26,7 @@ public:
     double duration() const;
 
     void begin();
-    void append(const QByteArray &pcm);
+    bool append(const QByteArray &pcm);
     void finishInput();
     void stop();
     void clear();

@@ -10,7 +10,7 @@ from base64 import b64encode
 from kokoro_onnx import Kokoro
 import numpy as np
 import onnxruntime as ort
-import langid
+import py3langid
 
 
 VOICES = {
@@ -55,7 +55,7 @@ def choose_language(text, hint):
         sample = original + " " + original + " " + sample
     elif len(sample.split()) < 3 and original.strip():
         sample = original
-    return langid.classify(sample)[0] if sample.strip() else "en"
+    return py3langid.classify(sample)[0] if sample.strip() else "en"
 
 
 def emit(message):
@@ -63,7 +63,7 @@ def emit(message):
 
 
 def main():
-    directory = Path(__file__).resolve().parent
+    directory = Path(sys.argv[1])
     ort.disable_telemetry_events()
     options = ort.SessionOptions()
     options.intra_op_num_threads = min(6, os.cpu_count() or 1)
@@ -75,9 +75,14 @@ def main():
     engine = Kokoro.from_session(session, str(directory / "voices-v1.0.bin"))
     generation = None
     voice = None
-    for line in sys.stdin:
+    while line := sys.stdin.buffer.readline(8193):
+        if len(line) > 8192 or not line.endswith(b"\n"):
+            return
         request = json.loads(line)
         try:
+            text = request["text"]
+            if not 0 < len(text) <= 160 or len(request.get("hint", "")) > 1000:
+                raise ValueError("Speech request too long")
             if request["id"] != generation:
                 generation = request["id"]
                 language = request.get("language", "en")
@@ -88,8 +93,11 @@ def main():
                 emit({"id": generation, "error": "unsupported_language"})
                 continue
             name, locale = voice
-            samples, rate = engine.create(request["text"], voice=name, speed=1.0, lang=locale)
-            if rate != 24000 or not samples.size:
+            phonemes = engine.tokenizer.phonemize(text, locale)
+            if not 0 < len(phonemes) <= 256:
+                raise ValueError("Speech request exceeds the phoneme budget")
+            samples, rate = engine.create(phonemes, voice=name, is_phonemes=True)
+            if rate != 24000 or not 0 < samples.size <= 24000 * 30:
                 raise ValueError("Unexpected speech audio format")
             pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2")
             emit({"id": request["id"], "language": language, "audio": b64encode(pcm.tobytes()).decode("ascii")})

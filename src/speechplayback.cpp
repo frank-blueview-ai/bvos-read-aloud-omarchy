@@ -44,8 +44,12 @@ void SpeechPlayback::begin() {
     emit changed();
 }
 
-void SpeechPlayback::append(const QByteArray &pcm) {
-    const qsizetype size = pcm.size() - pcm.size() % monoSampleBytes;
+bool SpeechPlayback::append(const QByteArray &pcm) {
+    const qsizetype size = pcm.size();
+    const int channels = format.channelCount();
+    if (size == 0 || size % monoSampleBytes || size > maxMonoBytes
+        || samples.size() > (maxMonoBytes - size) * channels)
+        return false;
     if (format.channelCount() == 2) {
         // Kokoro produces mono PCM. Write each sample to both stereo channels.
         const qsizetype start = samples.size();
@@ -64,6 +68,7 @@ void SpeechPlayback::append(const QByteArray &pcm) {
         startSink();
     pump();
     emit changed();
+    return true;
 }
 
 void SpeechPlayback::finishInput() {

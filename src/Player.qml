@@ -1,29 +1,45 @@
 import QtQuick
+import QtCore
 import QtQuick.Controls
 import QtQuick.Layouts
 
 Window {
     id: card
     title: qsTr("BvOs Intelligence Read Aloud")
-    width: 242
+    Settings {
+        id: saved
+        category: "PlaybackCard"
+        property int cardWidth: 242
+        property int expandedHeight: 203
+    }
+    readonly property int preferredWidth: Math.max(242, Math.min(saved.cardWidth, Screen.desktopAvailableWidth))
+    width: preferredWidth
     height: compactHeight
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     color: "transparent"
     property bool expanded: false
     property bool editingPreview: false
     readonly property bool fullscreen: visibility === Window.FullScreen
-    readonly property int compactHeight: expanded ? (reader.hasPreview ? 203 : 67) : 32
+    readonly property int compactHeight: expanded ? (reader.hasPreview ? Math.max(150, Math.min(saved.expandedHeight, Screen.desktopAvailableHeight)) : 67) : 32
     readonly property int surfaceHeight: fullscreen ? height : compactHeight
     readonly property int cornerRadius: fullscreen ? 0 : Math.min(reader.rounding, Math.floor(surfaceHeight / 2))
+    function syncCompactSize() {
+        if (visible && !fullscreen) {
+            width = preferredWidth
+            height = compactHeight
+            reader.resizeCard(width, height)
+        }
+    }
+    onPreferredWidthChanged: syncCompactSize()
     onCompactHeightChanged: {
         updateInputArea()
-        if (visible && !fullscreen)
-            reader.resizeCard(242, compactHeight)
+        syncCompactSize()
     }
     onCornerRadiusChanged: updateInputArea()
     onSurfaceHeightChanged: updateInputArea()
-    onWidthChanged: if (fullscreen) updateInputArea()
+    onWidthChanged: updateInputArea()
     onFullscreenChanged: {
+        if (!fullscreen) Qt.callLater(syncCompactSize)
         collapse.stop()
         if (!fullscreen && !hover.hovered)
             collapse.restart()
@@ -45,7 +61,7 @@ Window {
     Timer {
         id: collapse
         interval: 140
-        onTriggered: if (!card.fullscreen && !hover.hovered && !headerDrag.active) card.expanded = false
+        onTriggered: if (!card.fullscreen && !hover.hovered && !headerDrag.active && !resizeGrip.pressed) card.expanded = false
     }
 
     Shortcut {
@@ -110,8 +126,7 @@ Window {
                 height: 16
                 scale: 0.85
                 readonly property string shape: control.symbol
-                readonly property int passageSideMargin: fullscreen ? 24 : 10
-    readonly property color ink: !control.enabled ? Qt.alpha(card.subtle, 0.48)
+                readonly property color ink: !control.enabled ? Qt.alpha(card.subtle, 0.48)
                     : control.primary ? card.accent : card.ink
                 onShapeChanged: requestPaint()
                 onInkChanged: requestPaint()
@@ -523,7 +538,12 @@ Window {
                     padding: 3
                     font.pixelSize: card.fullscreen ? 21 : 12
                     background: null
-                    onTextChanged: if (activeFocus && text !== reader.preview) reader.editPreview(text)
+                    onTextChanged: {
+                        if (activeFocus && text !== reader.preview) {
+                            if (length > 64000) remove(64000, length)
+                            reader.editPreview(text)
+                        }
+                    }
                     onCursorRectangleChanged: {
                         if (!activeFocus)
                             return
@@ -544,6 +564,36 @@ Window {
                     previewFlick.contentY = 0
                 }
             }
+        }
+
+        MouseArea {
+            id: resizeGrip
+            objectName: "resizeGrip"
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            width: 20
+            height: 20
+            visible: card.expanded && reader.hasPreview && !card.fullscreen
+            cursorShape: Qt.SizeBDiagCursor
+            hoverEnabled: true
+            preventStealing: true
+            Accessible.name: qsTr("Resize player")
+            property real leftInset
+            property real bottomInset
+            onPressed: mouse => {
+                leftInset = mouse.x
+                bottomInset = height - mouse.y
+                collapse.stop()
+            }
+            onPositionChanged: mouse => {
+                if (!pressed) return
+                const point = mapToItem(card.contentItem, mouse.x, mouse.y)
+                saved.cardWidth = Math.round(Math.max(242, Math.min(Screen.desktopAvailableWidth,
+                    card.width + leftInset - point.x)))
+                saved.expandedHeight = Math.round(Math.max(150, Math.min(Screen.desktopAvailableHeight,
+                    point.y + bottomInset)))
+            }
+            onReleased: if (!hover.hovered) collapse.restart()
         }
     }
 }

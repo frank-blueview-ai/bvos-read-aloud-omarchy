@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QColor>
+#include <QCryptographicHash>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QJsonArray>
@@ -26,26 +27,24 @@
 #include <QWindow>
 
 #include <cstdio>
+#include <optional>
 
 namespace {
 constexpr auto service = "ai.blueview.ReadAloud";
 constexpr auto path = "/ReadAloud";
 constexpr int maxText = 64000;
 
-bool hasVoice(const QString &dir) {
-    return QFileInfo(dir + "/venv/bin/python").isExecutable()
-        && QFileInfo::exists(dir + "/read-aloud.py")
-        && QFileInfo::exists(dir + "/kokoro-v1.0.onnx")
-        && QFileInfo::exists(dir + "/voices-v1.0.bin");
-}
+constexpr qsizetype maxEncodedAudio = 4 * ((SpeechPlayback::maxMonoBytes + 2) / 3);
+constexpr qsizetype maxResponseLine = maxEncodedAudio + 256;
 
-QString voiceDirectory() {
-    const QString override = qEnvironmentVariable("BLUE_VIEW_ASSET_DIR");
-    if (!override.isEmpty())
-        return override + "/speech";
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    const QString shared = data + "/blue-view-local-chat/speech";
-    return hasVoice(shared) ? shared : data + "/omarchy-read-aloud/speech";
+QString voiceRuntime(const QString &voiceDir) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (const auto resource : {":/voice-requirements", ":/voice-worker"}) {
+        QFile file(resource);
+        if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
+            return {};
+    }
+    return voiceDir + "/runtime-" + QString::fromLatin1(hash.result().toHex());
 }
 
 QStringList clipboardWatchArgs(bool primary) {
@@ -139,8 +138,15 @@ public:
             }
         });
         connect(&worker, &QProcess::finished, this, [this] {
+            stoppingWorker = false;
+            const bool wasRequested = pending && requestedGeneration == generation;
             pending = false;
-            fail(tr("The Blue View speech worker stopped."));
+            responseLine.clear();
+            deadline.stop();
+            if (wasRequested && message.isEmpty())
+                fail(tr("The Blue View speech worker stopped."));
+            else if (autoPlay && !player.available() && message.isEmpty())
+                requestAudio();
         });
         worker.setStandardErrorFile(QProcess::nullDevice());
         connect(&worker, &QProcess::started, this, &Reader::requestAudio);
@@ -162,7 +168,15 @@ public:
             if (code == 0)
                 showOpacityPanel(opacityQuery.readAllStandardOutput());
         });
-        connect(&cardResize, &QProcess::finished, this, [this] { applyCardSize(); });
+        connect(&cardResize, &QProcess::finished, this, [this] {
+            if (pendingFullscreen.has_value()) {
+                const bool fullscreen = *pendingFullscreen;
+                pendingFullscreen.reset();
+                setCardFullscreen(fullscreen);
+            } else {
+                applyCardSize();
+            }
+        });
         themeTimer.start();
         refreshAppearance();
     }
@@ -246,6 +260,10 @@ public:
     }
 
     Q_INVOKABLE void setCardFullscreen(bool fullscreen) {
+        if (cardResize.state() != QProcess::NotRunning) {
+            pendingFullscreen = fullscreen;
+            return;
+        }
         if (fullscreen) {
             runCardCommand(QStringLiteral(R"(
                 hl.dispatch(hl.dsp.window.pin({ action = "off", window = window }))
@@ -285,7 +303,7 @@ public:
             player.clear();
         }
         editedPreview = true;
-        previewText = text;
+        previewText = text.left(maxText);
         emit previewChanged();
         emit formattedPreviewChanged();
         emit changed();
@@ -321,6 +339,8 @@ public slots:
             else if (player.available()) {
                 setHighlight(index);
                 player.play();
+            } else {
+                requestAudio();
             }
         } else if (action == "pause") {
             if (playable() && !completed) {
@@ -387,7 +407,7 @@ private:
     }
 
     void load(const QString &text, bool play) {
-        if (text.trimmed().isEmpty() && playable())
+        if (text.size() <= maxText && text.trimmed().isEmpty() && playable())
             return;
         ++generation;
         setHighlight(-1);
@@ -398,7 +418,8 @@ private:
         awaitingCopyStart = !play;
         index = 0;
         player.clear();
-        const QString clean = text.trimmed();
+        const bool tooLong = text.size() > maxText;
+        const QString clean = tooLong ? QString() : text.trimmed();
         const bool wasEdited = editedPreview;
         editedPreview = false;
         const QString nextPreview = clean.size() <= maxText ? clean : QString();
@@ -408,10 +429,10 @@ private:
         }
         emit formattedPreviewChanged();
         emit previewReplaced();
-        if (clean.isEmpty())
+        if (tooLong)
+            fail(tr("Select at most 64,000 characters."));
+        else if (clean.isEmpty())
             fail(tr("Select or copy some text first."));
-        else if (clean.size() > maxText)
-            fail(tr("Select fewer than 64,000 characters."));
         else {
             passages = spokenSentences(clean);
             QStringList prose;
@@ -420,15 +441,7 @@ private:
             hint = prose.join(' ').left(1000);
             if (passages.isEmpty()) {
                 fail(tr("No readable prose in this passage."));
-            } else if (worker.state() == QProcess::NotRunning) {
-                const QString dir = voiceDirectory();
-                if (!hasVoice(dir)) {
-                    fail(tr("Run bin/setup-voice to install Kokoro."));
-                } else {
-                    deadline.start();
-                    worker.start(dir + "/venv/bin/python", {dir + "/read-aloud.py"});
-                }
-            } else {
+            } else if (play) {
                 requestAudio();
             }
         }
@@ -459,9 +472,10 @@ private:
         // Hyprland keeps its own floating hitbox and normally resizes it about the center.
         const QString actions = QStringLiteral(R"(
             if window.fullscreen == 0 then
-                local at = window.at
+                local x = window.at.x + window.size.x - %1
+                local y = window.at.y
                 hl.dispatch(hl.dsp.window.resize({ x = %1, y = %2, window = window }))
-                hl.dispatch(hl.dsp.window.move({ x = at.x, y = at.y, window = window }))
+                hl.dispatch(hl.dsp.window.move({ x = x, y = y, window = window }))
             end
         )").arg(pendingCardSize.width()).arg(pendingCardSize.height());
         pendingCardSize = {};
@@ -488,10 +502,26 @@ private:
     }
 
     void requestAudio() {
-        if (pending || passages.isEmpty() || !message.isEmpty()
-            || worker.state() != QProcess::Running)
+        if (!autoPlay || pending || stoppingWorker || passages.isEmpty() || !message.isEmpty())
+            return;
+        if (worker.state() == QProcess::NotRunning) {
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + "/omarchy-read-aloud/speech";
+            const QString runtime = voiceRuntime(dir);
+            if (runtime.isEmpty() || !QFileInfo::exists(runtime + "/ready")) {
+                fail(tr("Run bin/setup-voice to install the current Kokoro worker."));
+                return;
+            }
+            responseLine.clear();
+            worker.setReadChannel(QProcess::StandardOutput);
+            worker.start(runtime + "/venv/bin/python", {"-I", runtime + "/read-aloud.py", dir});
+            deadline.start();
+            return;
+        }
+        if (worker.state() != QProcess::Running)
             return;
         pending = true;
+        requestedGeneration = generation;
         requestedIndex = index;
         // Kokoro keeps one voice per generation. The surrounding text helps language detection.
         const QJsonObject request{{"id", generation}, {"text", passages.at(index).text},
@@ -501,25 +531,59 @@ private:
     }
 
     void receive() {
-        while (worker.canReadLine()) {
-            const auto response = QJsonDocument::fromJson(worker.readLine()).object();
-            if (!response.value("id").isDouble())
-                continue;
-            pending = false;
-            deadline.stop();
-            if (response.value("id").toInt() != generation || requestedIndex != index) {
-                requestAudio();
-                continue;
-            }
-            const QByteArray pcm = QByteArray::fromBase64(response.value("audio").toString().toLatin1());
-            if (pcm.isEmpty()) {
-                fail(response.value("error") == "unsupported_language"
-                         ? tr("Kokoro has no voice for this language.")
-                         : tr("Kokoro could not read this sentence."));
-                continue;
-            }
-            playAudio(pcm);
+        // Drain partial writes as they arrive, including lines without a terminator.
+        if (!pending || worker.bytesAvailable() > maxResponseLine - responseLine.size()) {
+            rejectResponse();
+            return;
         }
+        const qsizetype previousSize = responseLine.size();
+        responseLine += worker.readAllStandardOutput();
+        const qsizetype newline = responseLine.indexOf('\n', previousSize);
+        if (newline < 0)
+            return;
+        if (newline + 1 != responseLine.size()) {
+            rejectResponse();
+            return;
+        }
+        const auto response = QJsonDocument::fromJson(responseLine).object();
+        responseLine.clear();
+        if (response.value("id").toInteger(-1) != requestedGeneration) {
+            rejectResponse();
+            return;
+        }
+        pending = false;
+        deadline.stop();
+        if (requestedGeneration != generation || requestedIndex != index) {
+            requestAudio();
+            return;
+        }
+        const QString audio = response.value("audio").toString();
+        if (audio.isEmpty()) {
+            fail(response.value("error") == "unsupported_language"
+                     ? tr("Kokoro has no voice for this language.")
+                     : tr("Kokoro could not read this passage."));
+            return;
+        }
+        if (audio.size() > maxEncodedAudio) {
+            rejectResponse();
+            return;
+        }
+        const auto pcm = QByteArray::fromBase64Encoding(audio.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (!pcm || pcm.decoded.isEmpty() || pcm.decoded.size() % 2
+            || pcm.decoded.size() > SpeechPlayback::maxMonoBytes) {
+            rejectResponse();
+            return;
+        }
+        playAudio(pcm.decoded);
+    }
+
+    void rejectResponse() {
+        stoppingWorker = true;
+        worker.closeReadChannel(QProcess::StandardOutput);
+        worker.kill();
+        responseLine.clear();
+        pending = false;
+        fail(tr("The speech worker returned an invalid or oversized response."));
     }
 
     int currentWord() const {
@@ -561,7 +625,11 @@ private:
             player.pause();
         if (autoPlay)
             setHighlight(index);
-        player.append(pcm);
+        if (!player.append(pcm)) {
+            player.clear();
+            fail(tr("The passage exceeds the audio buffer limit."));
+            return;
+        }
         player.finishInput();
     }
 
@@ -626,6 +694,7 @@ private:
     QProcess opacityQuery;
     QProcess cardResize;
     QSize pendingCardSize;
+    std::optional<bool> pendingFullscreen;
     QTimer deadline;
     QTimer themeTimer;
     QString themePath;
@@ -645,7 +714,10 @@ private:
     int generation = 0;
     int index = 0;
     int requestedIndex = 0;
+    int requestedGeneration = 0;
+    QByteArray responseLine;
     bool pending = false;
+    bool stoppingWorker = false;
     bool completed = false;
     bool autoPlay = true;
     bool awaitingCopyStart = false;
@@ -653,6 +725,7 @@ private:
 
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
+    app.setOrganizationName("BlueView");
     app.setApplicationName("omarchy-read-aloud");
     app.setApplicationDisplayName("BvOs Intelligence Read Aloud");
     app.setWindowIcon(QIcon(":/double-oval.svg"));
