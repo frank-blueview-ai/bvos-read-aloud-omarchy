@@ -1,6 +1,6 @@
 # BvOs Intelligence Read Aloud
 
-<img src="docs/card-dark.png" width="242" alt="Expanded playback card in dark mode"> <img src="docs/card-light.png" width="242" alt="Expanded playback card in light mode">
+![Read Aloud 0.3.2 with playback controls, speed slider and Voices menu](docs/playback-card.png)
 
 Read selected or copied text on Omarchy using the local Kokoro speech engine. A frameless strip opens in the upper-right corner of the active screen and follows you across workspaces. Hover to reveal the playback controls and scrollable text preview, or drag the BvOs title to move the card. The card follows Omarchy’s light or dark theme using the BVOS palette and updates its corner radius when Hyprland’s rounding changes.
 
@@ -20,6 +20,18 @@ Read selected or copied text on Omarchy using the local Kokoro speech engine. A 
 | Switch highlight mode in fullscreen | Click the mode name beside Edit |
 | Adjust window opacity (with the BVOS opacity plugin) | Click ◐ in the title bar |
 | Close the player | Click ×, or press Esc while the compact card has focus |
+
+## Choose and preview a voice in 0.3.2
+
+Open the card with **Ctrl + Up**, hover over it, and click **Voices** beside the speed slider. The picker opens in the detected passage language. Click the language name to browse the installed pack of 54 voices across eight languages. English voices also show their US or UK accent.
+
+| Browse languages | Hear a sample | Check your selection |
+| --- | --- | --- |
+| ![Language menu in the expanded player](docs/language-menu.png) | ![Spanish voices with Stop beside Alex while his sample plays](docs/voice-preview.png) | ![Check mark beside Alex in the Spanish voice list](docs/saved-voice.png) |
+
+Click **Hear** to play a short phrase in that voice’s language. **Stop** ends the sample early. Click the voice’s **name** to save it for that language. You can preview Spanish while reading an English passage. The English voice preference stays in place. [Listen to Alex’s Spanish preview](docs/alex-spanish-preview.wav).
+
+To hear how the player handles changes of thought, listen for the pause before the heading in this recording. Drag **Speed** to adjust the pace of subsequent speech segments. During a Markdown table, one click on **Next** jumps past the remaining cells. [Listen to the narration example](docs/narration-sample.wav).
 
 ## Install
 
