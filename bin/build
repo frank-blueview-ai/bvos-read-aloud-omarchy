@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-mkdir -p "$root/build"
-cd "$root/build"
-qmake6 "$root/read-aloud.pro"
-make -j"${READ_ALOUD_BUILD_JOBS:-4}"
+if ! cargo --version >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+export CARGO_TARGET_DIR="$root/build/rust"
+cargo build --locked --release --manifest-path "$root/Cargo.toml" --jobs "${READ_ALOUD_BUILD_JOBS:-4}"
+install -m755 "$CARGO_TARGET_DIR/release/omarchy-read-aloud" "$root/build/omarchy-read-aloud"

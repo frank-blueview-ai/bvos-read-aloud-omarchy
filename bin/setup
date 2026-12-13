@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 config=${XDG_CONFIG_HOME:-"$HOME/.config"}
-packages=(base-devel qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-wayland wl-clipboard jq)
+packages=(base-devel clang pkgconf wayland libxkbcommon-x11 libxcb fontconfig vulkan-icd-loader gstreamer gst-plugins-base gst-plugins-good wl-clipboard jq)
 
 if (( EUID == 0 )); then
     echo 'Run setup as your regular desktop user. Setup uses sudo only for missing system packages.' >&2
@@ -29,13 +29,20 @@ elif [[ -t 0 ]] && read -r -p 'Download the local Kokoro voice (about 354 MB)? [
     esac
 fi
 if "$setup_voice"; then
-    for tool in uv curl; do
+    for tool in curl; do
         if ! command -v "$tool" >/dev/null; then
             packages+=("$tool")
         fi
     done
 fi
 
+if ! cargo --version >/dev/null 2>&1 && ! "$HOME/.cargo/bin/cargo" --version >/dev/null 2>&1; then
+    packages+=(rust)
+fi
+if "$setup_voice"; then
+    [[ -f "$standalone/native/libonnxruntime.so" ]] || compgen -G "$standalone/runtime-*/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.so.*" >/dev/null || packages+=(onnxruntime-cpu)
+    [[ -f "$standalone/native/libespeak-ng.so.1" ]] || compgen -G "$standalone/runtime-*/venv/lib/python*/site-packages/espeakng_loader/libespeak-ng.so.1" >/dev/null || packages+=(espeak-ng)
+fi
 missing=()
 for package in "${packages[@]}"; do
     if ! pacman -Qq -- "$package" >/dev/null 2>&1; then

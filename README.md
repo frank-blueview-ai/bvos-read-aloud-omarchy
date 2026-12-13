@@ -2,20 +2,23 @@
 
 <img src="docs/card-dark.png" width="242" alt="Expanded playback card in dark mode"> <img src="docs/card-light.png" width="242" alt="Expanded playback card in light mode">
 
-Read selected or copied text on Omarchy using the local Kokoro speech engine. A frameless strip opens in the upper-right corner of the active screen and follows you across workspaces. Hover to reveal the playback controls and scrollable text preview, or click and hold anywhere on the top strip to drag it. The card follows Omarchy’s light or dark theme using the BVOS palette and updates its corner radius when Hyprland’s rounding changes.
+Read selected or copied text on Omarchy using the local Kokoro speech engine. A frameless strip opens in the upper-right corner of the active screen and follows you across workspaces. Hover to reveal the playback controls and scrollable text preview, or drag the BvOs title to move the card. The card follows Omarchy’s light or dark theme using the BVOS palette and updates its corner radius when Hyprland’s rounding changes.
 
 | Action | Shortcut |
 | --- | --- |
 | Start reading or resume playback | Ctrl + Up or click the header’s play icon when a passage is loaded |
 | Pause | Ctrl + Down or click the playback indicator |
 | Previous or next sentence | Ctrl + Left / Right |
+| Skip the rest of the current Markdown table | Click Next or press Ctrl + Right inside a table. Playback finishes if the table ends the passage. |
 | Read a new selection, with clipboard fallback | Super + Shift + R |
 | Read the clipboard directly | Super + Alt + R |
 | Resize the expanded passage card | Drag its lower-left corner. The player remembers the width and height. |
-| Enter fullscreen | Hover over the card and click the four-corner icon beside × |
+| Choose a narration voice | Click **Voices** beside Speed. The picker opens in the passage language. Click the language name to browse another language. Click **Hear** to preview a voice in its language, then click its name to save it for passages in that language. |
+| Change speech speed | Drag **Speed** from 0.5× to 2.0×. Once focused, Left and Right adjust it by 0.1×. The setting takes effect at the next speech segment and carries over when you reopen the player. |
+| Enter fullscreen | Click the four-corner icon beside × in the title bar |
 | Return to the card | Click the same icon or press Esc in fullscreen |
 | Switch highlight mode in fullscreen | Click the mode name beside Edit |
-| Adjust window opacity (with the BVOS opacity plugin) | Hover and click ◐ |
+| Adjust window opacity (with the BVOS opacity plugin) | Click ◐ in the title bar |
 | Close the player | Click ×, or press Esc while the compact card has focus |
 
 ## Install
@@ -38,15 +41,21 @@ Setup installs missing system packages through Pacman, builds the player for you
 
 To install without the bar widget, clone this repository and run `./bin/setup` from the checkout.
 
-Voice setup installs a private CPython 3.13.18 environment using the hash-locked Linux requirements in `speech/requirements.txt`. It accepts wheels only and downloads about 354 MB of model and voice data from [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx). It checks both downloads against pinned SHA-256 hashes before installing them. Kokoro's model is [Apache 2.0 licensed](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/LICENSE), and the model files are downloaded separately. The player and widget are MIT licensed.
+The Rust player uses GPUI on Wayland, native ONNX Runtime and eSpeak NG for Kokoro, and GStreamer for audio output. New installations download about 354 MB of model and voice data from [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx). It checks both downloads against pinned SHA-256 hashes before installing them. Kokoro's model is [Apache 2.0 licensed](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/LICENSE), and the model files are downloaded separately. The player and widget are MIT licensed.
 
 ## Use Read Aloud
 
-Press **Ctrl + Up** after copying a sentence. Middle-click the bar widget to read a selection or right-click it to read the clipboard. Click the double oval in the card or the bar to visit [Blue View](https://blueview.ai). The player passes text to the local worker over stdin and keeps the current sentence's audio in memory. It uses no remote speech API.
+Press **Ctrl + Up** after copying a sentence. Middle-click the bar widget to read a selection or right-click it to read the clipboard. Click the double oval in the card or the bar to visit [Blue View](https://blueview.ai). The player synthesizes speech on a background thread and prepares the next speech chunk while the current one plays. It uses no remote speech API.
 
-On opening, Ctrl+Up prefers copied text when both a copy and a selection are available. While the card is open, a new plain-text copy replaces the preview. Synthesis starts when you press Play or Ctrl+Up. Long sentences are split into speech chunks of at most 160 UTF-16 code units, preferably at word boundaries. The preview renders Markdown headings, lists, links, emphasis, and code, and follows the active highlight during playback. Choose Edit to change the source, then press Ctrl+Up to read the edited passage. The speech engine skips code and formatting symbols. Edits stay in the player. Ctrl+Down, Ctrl+Left, and Ctrl+Right are captured only while the playback card is open. Ctrl+Up is the global start shortcut.
+On opening, Ctrl+Up prefers copied text when both a copy and a selection are available. While the card is open, a new plain-text copy replaces the preview. Synthesis starts when you press Play or Ctrl+Up. Long sentences are split into speech chunks of at most 160 UTF-16 code units, at clause boundaries when possible, then at word boundaries. The preview renders Markdown headings, lists, links, emphasis, and code, and follows the active highlight during playback. Choose Edit to change the source, then press Ctrl+Up to read the edited passage. The speech engine reads inline words and phrases, including text in backticks. It skips fenced and indented code blocks and filters decorative symbols such as arrows, bullets, and emoji. Edits stay in the player. Ctrl+Down, Ctrl+Left, and Ctrl+Right are captured only while the playback card is open. Ctrl+Up is the global start shortcut.
 
-The player runs its own version of the worker under `$XDG_DATA_HOME/omarchy-read-aloud/speech`. The default XDG data directory is `~/.local/share`. To reuse model files from another location, set `BLUE_VIEW_ASSET_DIR` before running voice setup. It checks `$BLUE_VIEW_ASSET_DIR/speech` for the two pinned model files.
+The player looks for voice and model files under `$XDG_DATA_HOME/omarchy-read-aloud/speech`. The default XDG data directory is `~/.local/share`. To reuse model files from another location, set `BLUE_VIEW_ASSET_DIR` before running voice setup. It checks `$BLUE_VIEW_ASSET_DIR/speech` for the two pinned model files.
+
+### Narration
+
+Ordinary sentences follow the voice’s punctuation. The player gives the listener a longer break at a new paragraph and around a heading, and a shorter beat between list items. Headings have a slightly slower delivery.
+
+On machines with Blue View Local Chat’s Phi-4 Mini Instruct profile and bundled llama.cpp runtime, the player also reads ahead locally. It considers the opening, nearby lines and intended listener to select a takeaway for emphasis and an explanation for a more measured pace. Playback uses directions as they become available. Structural pacing works independently. The model location follows Local Chat’s `BLUE_VIEW_LLM_HOME` setting, which defaults to `~/local-llm`.
 
 ## Fullscreen reading and highlighting
 
@@ -75,6 +84,6 @@ The player runs its own version of the worker under `$XDG_DATA_HOME/omarchy-read
 
 ## Development
 
-Run `./bin/build` to compile and `omarchy plugin validate .` to validate the plugin. Test from an Omarchy terminal with `./build/omarchy-read-aloud --text "First sentence. Here is another."`
+Run `./bin/build` to compile the Cargo-locked Rust application and `omarchy plugin validate .` to validate the plugin. Test from an Omarchy terminal with `./build/omarchy-read-aloud --text "First sentence. Here is another."`
 
-To remove the player, remove its binary, desktop entry, icon, and `~/.config/hypr/read-aloud.lua` and delete the marked **Blue View Read Aloud** block from your Hyprland bindings. Reload Hyprland, then use `omarchy plugin remove blueview.read-aloud` if you installed the bar button. To remove the standalone model and Python environment, remove the `omarchy-read-aloud/speech` directory from your XDG data directory.
+To remove the player, remove its binary, desktop entry, icon, and `~/.config/hypr/read-aloud.lua` and delete the marked **Blue View Read Aloud** block from your Hyprland bindings. Reload Hyprland, then use `omarchy plugin remove blueview.read-aloud` if you installed the bar button. To remove the standalone model and voice libraries, remove the `omarchy-read-aloud/speech` directory from your XDG data directory.

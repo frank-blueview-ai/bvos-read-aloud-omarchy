@@ -1,9 +1,0 @@
-<RCC>
-    <qresource prefix="/">
-        <file alias="voice-requirements">../speech/requirements.txt</file>
-        <file alias="voice-worker">../speech/read-aloud.py</file>
-        <file>Player.qml</file>
-        <file alias="manifest.json">../manifest.json</file>
-        <file alias="double-oval.svg">../assets/double-oval.svg</file>
-    </qresource>
-</RCC>

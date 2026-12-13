@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 voice_dir="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-read-aloud/speech"
 release=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1
 
-for command in uv curl flock; do
+for command in curl flock; do
     if ! command -v "$command" >/dev/null; then
         printf 'Install %s before setting up the Kokoro voice.\n' "$command" >&2
         exit 1
@@ -45,16 +44,33 @@ download_model() {
 download_model kokoro-v1.0.onnx beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a
 download_model voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
 
-# The player computes the same digest from its embedded worker and requirements.
-runtime_id=$(cat "$root/speech/requirements.txt" "$root/speech/read-aloud.py" | sha256sum)
-runtime="$voice_dir/runtime-${runtime_id%% *}"
-if [[ ! -f "$runtime/ready" || ! -x "$runtime/venv/bin/python" || ! -f "$runtime/read-aloud.py" ]]; then
-    rm -f -- "$runtime/ready"
-    mkdir -p -- "$runtime"
-    uv --no-config venv --clear --python 3.13.18 "$runtime/venv"
-    uv --no-config pip sync --require-hashes --only-binary :all: --strict \
-        --index-url https://pypi.org/simple --python "$runtime/venv/bin/python" "$root/speech/requirements.txt"
-    install -m 644 "$root/speech/read-aloud.py" "$runtime/read-aloud.py"
-    touch "$runtime/ready"
+# Existing installations already contain these native libraries. Reuse them without
+# starting Python. New installations use the system ONNX Runtime and eSpeak NG.
+native="$voice_dir/native"
+if [[ ! -f /usr/lib/libonnxruntime.so && ! -f "$native/libonnxruntime.so" ]]; then
+    for lib in "$voice_dir"/runtime-*/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.so.*; do
+        if [[ -f "$lib" ]]; then
+            mkdir -p "$native"
+            cp -L --reflink=auto "$lib" "$native/libonnxruntime.so.new"
+            mv "$native/libonnxruntime.so.new" "$native/libonnxruntime.so"
+            break
+        fi
+    done
+fi
+if [[ ! -f /usr/lib/libespeak-ng.so.1 && ! -f "$native/libespeak-ng.so.1" ]]; then
+    for loader in "$voice_dir"/runtime-*/venv/lib/python*/site-packages/espeakng_loader; do
+        if [[ -f "$loader/espeak-ng-data/phontab" && -f "$loader/libespeak-ng.so.1" ]]; then
+            mkdir -p "$native/espeak-ng-data"
+            cp -a --reflink=auto "$loader/espeak-ng-data/." "$native/espeak-ng-data/"
+            cp -L --reflink=auto "$loader/libespeak-ng.so.1" "$native/libespeak-ng.so.1.new"
+            mv "$native/libespeak-ng.so.1.new" "$native/libespeak-ng.so.1"
+            break
+        fi
+    done
+fi
+if [[ ! -f /usr/lib/libonnxruntime.so && ! -f "$native/libonnxruntime.so" ]] ||
+   [[ ! -f /usr/lib/libespeak-ng.so.1 && ! -f "$native/libespeak-ng.so.1" ]]; then
+    echo 'Install onnxruntime-cpu and espeak-ng to enable local speech.' >&2
+    exit 1
 fi
 printf 'Kokoro is ready for BvOs Read Aloud.\n'
