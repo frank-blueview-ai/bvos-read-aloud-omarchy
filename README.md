@@ -2,7 +2,7 @@
 
 ![Read Aloud 0.3.2 with playback controls, speed slider and Voices menu](docs/playback-card.png)
 
-Read selected or copied text on Omarchy using the local Kokoro speech engine. A frameless strip opens in the upper-right corner of the active screen and follows you across workspaces. Hover to reveal the playback controls and scrollable text preview, or drag the BvOs title to move the card. The card follows Omarchy’s light or dark theme using the BVOS palette and updates its corner radius when Hyprland’s rounding changes.
+Read selected or copied text on Omarchy using the local Kokoro speech engine. A frameless strip opens in the upper-right corner of the active screen and follows you across workspaces. Hover to reveal the playback controls and scrollable text preview. Move the pointer away to roll the card back up. The green bars in the header animate while the passage plays. Drag the BvOs title to move the card. The card follows Omarchy’s light or dark theme using the BVOS palette and updates its corner radius when Hyprland’s rounding changes.
 
 | Action | Shortcut |
 | --- | --- |

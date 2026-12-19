@@ -39,13 +39,73 @@ impl Render for Tip {
             .child(self.0)
     }
 }
+
+#[derive(Default)]
+struct CardVisibility {
+    expanded: bool,
+    collapse_at: Option<Instant>,
+}
+
+impl CardVisibility {
+    fn update(&mut self, now: Instant, hovered: bool, keep_open: bool) -> bool {
+        let was_expanded = self.expanded;
+        if hovered || keep_open {
+            self.collapse_at = None;
+            self.expanded = true;
+        } else if self.expanded {
+            let deadline = self
+                .collapse_at
+                .get_or_insert(now + Duration::from_millis(140));
+            if now >= *deadline {
+                self.expanded = false;
+                self.collapse_at = None;
+            }
+        }
+        self.expanded != was_expanded
+    }
+}
+
+// Match the original five bars, each with a different rise time in the same cycle.
+const WAVE_CYCLE_MS: u64 = 442;
+
+fn wave_heights(phase: f32) -> [f32; 5] {
+    let cycle = WAVE_CYCLE_MS as f32;
+    let elapsed = phase * cycle;
+    let peaks = [6., 10., 14., 10., 6.];
+    std::array::from_fn(|i| {
+        let rise = 165. + 28. * i as f32;
+        let progress = if elapsed < rise {
+            elapsed / rise
+        } else {
+            (cycle - elapsed) / (cycle - rise)
+        };
+        let eased = 0.5 - 0.5 * (std::f32::consts::PI * progress).cos();
+        3. + (peaks[i] - 3.) * eased
+    })
+}
+
+fn waveform() -> impl IntoElement {
+    div().flex().items_center().gap(px(2.)).with_animation(
+        "speech-wave",
+        Animation::new(Duration::from_millis(WAVE_CYCLE_MS)).repeat(),
+        |row, phase| {
+            row.children(wave_heights(phase).map(|height| {
+                div()
+                    .w(px(2.))
+                    .h(px(height))
+                    .rounded_full()
+                    .bg(rgb(0x78d958))
+            }))
+        },
+    )
+}
+
 pub struct Player {
     reader: Reader,
     rx: Receiver<Action>,
     editor: Option<Entity<TextBox>>,
     focus: FocusHandle,
-    expanded: bool,
-    collapse: Option<Instant>,
+    visibility: CardVisibility,
     card: (f32, f32),
     resizing: bool,
     full: bool,
@@ -96,8 +156,7 @@ impl Player {
             rx,
             editor: None,
             focus,
-            expanded: false,
-            collapse: None,
+            visibility: CardVisibility::default(),
             card: desktop::dimensions(),
             resizing: false,
             full: false,
@@ -119,7 +178,11 @@ impl Player {
     }
     fn sync_size(&self, w: &mut Window) {
         if !w.is_fullscreen() {
-            let h = if self.expanded { self.card.1 } else { 32. };
+            let h = if self.visibility.expanded {
+                self.card.1
+            } else {
+                32.
+            };
             w.resize(size(px(self.card.0), px(h)));
             desktop::size(self.card.0, h);
         }
@@ -193,12 +256,6 @@ impl Player {
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) -> u64 {
         let mut changed = false;
-        if w.is_window_hovered() && !self.expanded {
-            self.expanded = true;
-            self.collapse = None;
-            self.sync_size(w);
-            changed = true;
-        }
         while let Ok(action) = self.rx.try_recv() {
             changed = true;
             match action {
@@ -259,25 +316,19 @@ impl Player {
                 }
             }
         }
-        if self.full != w.is_fullscreen() {
+        // GPUI's element hover listener only runs on mouse movement. A Wayland
+        // pointer leave can be the last event the window receives.
+        let fullscreen_changed = self.full != w.is_fullscreen();
+        self.full = w.is_fullscreen();
+        let keep_open = self.full || self.editor.is_some() || self.dragging_speed.is_some();
+        if self
+            .visibility
+            .update(Instant::now(), w.is_window_hovered(), keep_open)
+            || fullscreen_changed
+        {
             self.resizing = false;
-            self.full = w.is_fullscreen();
-            self.expanded = true;
             self.sync_size(w);
             changed = true;
-        }
-        if self.collapse.is_some_and(|t| t <= Instant::now()) {
-            self.collapse = None;
-            if !w.is_window_hovered()
-                && !self.full
-                && self.editor.is_none()
-                && self.dragging_speed.is_none()
-            {
-                self.resizing = false;
-                self.expanded = false;
-                self.sync_size(w);
-                changed = true;
-            }
         }
         if self.appearance.elapsed() > Duration::from_secs(2) {
             let dark = desktop::dark().unwrap_or(self.dark);
@@ -288,10 +339,10 @@ impl Player {
             self.appearance = Instant::now();
         }
         changed |= self.reader.tick();
-        if changed || (self.reader.playing && self.mode == 0 && self.expanded) {
+        if changed || (self.reader.playing && self.mode == 0 && self.visibility.expanded) {
             cx.notify();
         }
-        if self.reader.playing || self.collapse.is_some() {
+        if self.reader.playing || self.visibility.collapse_at.is_some() {
             25
         } else {
             100
@@ -300,7 +351,7 @@ impl Player {
     fn button(
         &self,
         b: Button,
-        label: &'static str,
+        label: impl IntoElement,
         tip: &'static str,
         enabled: bool,
         cx: &Context<Self>,
@@ -713,18 +764,6 @@ impl Render for Player {
             .text_color(rgb(fg))
             .font_family("Inter")
             .text_size(px(13.))
-            .on_hover(cx.listener(|p, inside, w, cx| {
-                if *inside {
-                    p.collapse = None;
-                    if !p.expanded {
-                        p.expanded = true;
-                        p.sync_size(w);
-                        cx.notify();
-                    }
-                } else {
-                    p.collapse = Some(Instant::now() + Duration::from_millis(140));
-                }
-            }))
             .capture_key_down(cx.listener(|p, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -752,6 +791,13 @@ impl Render for Player {
             .child(div().w(px(17.)).h(px(8.)).rounded_full().bg(rgb(0x519ad8)))
             .on_click(cx.listener(|p, _, w, cx| p.act(Button::Home, w, cx)));
         let active = self.reader.playing;
+        let indicator = if active && self.reader.audio.is_some() {
+            waveform().into_any_element()
+        } else if active {
+            "Ⅱ".into_any_element()
+        } else {
+            "▸".into_any_element()
+        };
         let mut header = div()
             .h(px(32.))
             .flex_none()
@@ -778,17 +824,21 @@ impl Render for Player {
                             .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
             )
-            .child(self.button(
-                Button::Play,
-                if active { "Ⅱ" } else { "▸" },
-                if active {
-                    "Pause reading"
-                } else {
-                    "Start reading"
-                },
-                self.reader.playable(),
-                cx,
-            ))
+            .child(
+                self.button(
+                    Button::Play,
+                    indicator,
+                    if active {
+                        "Pause reading"
+                    } else {
+                        "Start reading"
+                    },
+                    self.reader.playable(),
+                    cx,
+                )
+                .w(px(24.))
+                .flex_none(),
+            )
             .child(div().flex_1().h_full().when(!self.full, |d| {
                 d.cursor(CursorStyle::OpenHand)
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
@@ -824,7 +874,7 @@ impl Render for Player {
             ))
             .child(self.button(Button::Close, "×", "Close", true, cx));
         root = root.child(header);
-        if self.expanded {
+        if self.visibility.expanded {
             let in_table = self.reader.doc.table(self.reader.index).is_some();
             let control = div()
                 .flex()
@@ -951,11 +1001,58 @@ impl Render for Player {
                     && actual.1 >= 150.
                     && actual != self.card
                 {
+                    // The compositor can take pointer focus during a native resize.
+                    self.visibility.collapse_at = None;
                     self.card = actual;
                     desktop::save_size(actual.0, actual.1);
                 }
             }
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CardVisibility, wave_heights};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn window_leave_rolls_up_without_an_element_hover_event() {
+        let mut card = CardVisibility::default();
+        let now = Instant::now();
+        assert!(card.update(now, true, false));
+        assert!(!card.update(now, false, false));
+        assert!(!card.update(now + Duration::from_millis(139), false, false));
+        assert!(card.update(now + Duration::from_millis(140), false, false));
+        assert!(!card.expanded);
+        assert!(card.collapse_at.is_none());
+    }
+
+    #[test]
+    fn reentry_and_interactions_cancel_pending_rollup() {
+        for (hovered, keep_open) in [(true, false), (false, true)] {
+            let mut card = CardVisibility::default();
+            let now = Instant::now();
+            card.update(now, true, false);
+            card.update(now, false, false);
+            card.update(now + Duration::from_millis(100), hovered, keep_open);
+            let later = now + Duration::from_secs(1);
+            assert!(!card.update(later, false, false));
+            assert!(card.expanded);
+            assert!(card.update(later + Duration::from_millis(140), false, false));
+            assert!(!card.expanded);
+        }
+    }
+
+    #[test]
+    fn waveform_loops_and_peaks_at_the_center() {
+        assert_eq!(wave_heights(0.), [3.; 5]);
+        assert_eq!(wave_heights(1.), [3.; 5]);
+        let bars = wave_heights(0.5);
+        assert_eq!(bars[2], 14.);
+        assert!(bars[0] < bars[1] && bars[1] < bars[2]);
+        assert_eq!(bars[0], bars[4]);
+        assert_eq!(bars[1], bars[3]);
     }
 }
